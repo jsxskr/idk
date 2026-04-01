@@ -1,0 +1,310 @@
+--// SERVICES
+local Players = game:GetService("Players")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local CoreGui = game:GetService("CoreGui")
+local Stats = game:GetService("Stats")
+
+local player = Players.LocalPlayer
+local placeId = game.PlaceId
+
+--// SETTINGS
+local SETTINGS_FILE = "AFK_SETTINGS.json"
+local SETTINGS = {Potato=false,Black=false}
+
+if isfile and isfile(SETTINGS_FILE) then
+	local s,d=pcall(function()
+		return HttpService:JSONDecode(readfile(SETTINGS_FILE))
+	end)
+	if s and d then SETTINGS=d end
+end
+
+local function saveSettings()
+	if writefile then
+		pcall(function()
+			writefile(SETTINGS_FILE,HttpService:JSONEncode(SETTINGS))
+		end)
+	end
+end
+
+--// GUI
+local playerGui = player:WaitForChild("PlayerGui")
+if playerGui:FindFirstChild("AFK_GUI") then playerGui.AFK_GUI:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "AFK_GUI"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 10000
+gui.Parent = playerGui
+
+local black = Instance.new("Frame", gui)
+black.Size = UDim2.new(1,0,1,0)
+black.BackgroundColor3 = Color3.new(0,0,0)
+black.Visible = SETTINGS.Black
+
+local frame = Instance.new("Frame", gui)
+frame.Size = UDim2.new(0,240,0,160)
+frame.Position = UDim2.new(1,-260,0.5,-80)
+frame.BackgroundColor3 = Color3.fromRGB(18,18,22)
+frame.Active = true
+frame.Draggable = true
+Instance.new("UICorner",frame)
+Instance.new("UIStroke",frame)
+
+local title = Instance.new("TextLabel",frame)
+title.Size = UDim2.new(1,0,0,30)
+title.BackgroundTransparency = 1
+title.Text = "AFK PANEL"
+title.TextColor3 = Color3.new(1,1,1)
+title.TextScaled = true
+title.Font = Enum.Font.GothamBold
+
+local timerLabel = Instance.new("TextLabel",frame)
+timerLabel.Size = UDim2.new(1,0,0,35)
+timerLabel.Position = UDim2.new(0,0,0,35)
+timerLabel.BackgroundTransparency = 1
+timerLabel.Text = "00:00"
+timerLabel.TextColor3 = Color3.new(1,1,1)
+timerLabel.TextScaled = true
+timerLabel.Font = Enum.Font.GothamBold
+
+local function createButton(y)
+	local b=Instance.new("TextButton",frame)
+	b.Size=UDim2.new(1,-20,0,40)
+	b.Position=UDim2.new(0,10,0,y)
+	b.TextScaled=true
+	Instance.new("UICorner",b)
+	return b
+end
+
+local potatoBtn=createButton(70)
+local blackBtn=createButton(115)
+
+local potato=SETTINGS.Potato
+local blackEnabled=SETTINGS.Black
+
+local function update(btn,state,name)
+	btn.Text=name..": "..(state and "ON" or "OFF")
+	btn.BackgroundColor3=state and Color3.fromRGB(40,120,40) or Color3.fromRGB(120,40,40)
+end
+
+update(potatoBtn,potato,"Potato")
+update(blackBtn,blackEnabled,"Black")
+
+--// POTATO MODE
+local saved={}
+
+local function apply(obj)
+	if saved[obj] then return end
+	if obj:IsA("BasePart") then
+		saved[obj]=obj.Transparency
+		obj.Transparency=1
+	elseif obj:IsA("Decal") or obj:IsA("Texture") then
+		saved[obj]=obj.Transparency
+		obj.Transparency=1
+	elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+		saved[obj]=obj.Enabled
+		obj.Enabled=false
+	end
+end
+
+local function enablePotato()
+	for _,v in ipairs(workspace:GetDescendants()) do
+		apply(v)
+	end
+end
+
+local function disablePotato()
+	for v,val in pairs(saved) do
+		if v and v.Parent then
+			if v:IsA("BasePart") or v:IsA("Decal") or v:IsA("Texture") then
+				v.Transparency=val
+			else
+				v.Enabled=val
+			end
+		end
+	end
+	table.clear(saved)
+end
+
+workspace.DescendantAdded:Connect(function(obj)
+	if potato then apply(obj) end
+end)
+
+if potato then task.spawn(enablePotato) end
+
+potatoBtn.MouseButton1Click:Connect(function()
+	potato=not potato
+	SETTINGS.Potato=potato
+	saveSettings()
+	update(potatoBtn,potato,"Potato")
+	if potato then enablePotato() else disablePotato() end
+end)
+
+blackBtn.MouseButton1Click:Connect(function()
+	blackEnabled=not blackEnabled
+	SETTINGS.Black=blackEnabled
+	saveSettings()
+	black.Visible=blackEnabled
+	update(blackBtn,blackEnabled,"Black")
+end)
+
+--// 🔥 SMART SERVER SYSTEM
+local badServers = {}
+local lastServers = {}
+local MAX_HISTORY = 15
+
+local function rememberServer(id)
+	table.insert(lastServers, id)
+	if #lastServers > MAX_HISTORY then
+		table.remove(lastServers,1)
+	end
+end
+
+local function isBad(id)
+	return badServers[id] or table.find(lastServers,id)
+end
+
+local function getServer()
+	local url="https://games.roblox.com/v1/games/"..placeId.."/servers/Public?sortOrder=Asc&limit=100"
+	local s,d=pcall(function()
+		return HttpService:JSONDecode(game:HttpGet(url))
+	end)
+
+	if s and d and d.data then
+		for _,srv in ipairs(d.data) do
+			if srv.playing < srv.maxPlayers
+			and srv.id ~= game.JobId
+			and not isBad(srv.id) then
+				return srv.id
+			end
+		end
+	end
+end
+
+--// TELEPORT
+local teleporting=false
+function safeTeleport()
+	if teleporting then return end
+	teleporting=true
+
+	task.spawn(function()
+		while true do
+			local id = getServer()
+			if id then
+				rememberServer(id)
+			end
+
+			pcall(function()
+				if id then
+					TeleportService:TeleportToPlaceInstance(placeId,id,player)
+				else
+					TeleportService:Teleport(placeId,player)
+				end
+			end)
+
+			task.wait(5) -- cooldown to avoid spam
+		end
+	end)
+end
+
+--// TIMER
+local timeLeft=4200
+task.spawn(function()
+	while true do
+		timerLabel.Text=string.format("%02d:%02d",math.floor(timeLeft/60),timeLeft%60)
+		if timeLeft<=0 then
+			safeTeleport()
+			break
+		end
+		timeLeft-=1
+		task.wait(1)
+	end
+end)
+
+--// AUTO REJOIN
+local rejoining=false
+local function tryRejoin()
+	if rejoining then return end
+	rejoining=true
+	task.spawn(function()
+		while true do
+			pcall(function()
+				TeleportService:Teleport(placeId,player)
+			end)
+			task.wait(5)
+		end
+	end)
+end
+
+--// ERROR DETECTION (279)
+local overlay = CoreGui:WaitForChild("RobloxPromptGui"):WaitForChild("promptOverlay")
+
+overlay.ChildAdded:Connect(function(c)
+	if c.Name=="ErrorPrompt" then
+		task.wait(0.5)
+
+		local text=""
+		for _,v in ipairs(c:GetDescendants()) do
+			if v:IsA("TextLabel") then
+				text=text.." "..v.Text
+			end
+		end
+
+		text=string.lower(text)
+
+		if string.find(text,"279") then
+			badServers[game.JobId]=true
+			safeTeleport()
+		else
+			tryRejoin()
+		end
+	end
+end)
+
+--// HIGH PING DETECTION
+task.spawn(function()
+	while true do
+		task.wait(5)
+		local ping = Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+		if ping > 10000 then
+			badServers[game.JobId]=true
+			safeTeleport()
+		end
+	end
+end)
+
+--// LOADING FIX
+local LOAD_TIMEOUT = 25
+local loadingStartTime = nil
+
+local function startLoadingCheck()
+	loadingStartTime = tick()
+
+	task.spawn(function()
+		while loadingStartTime do
+			task.wait(1)
+
+			local char = player.Character
+			local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+
+			local loaded = char and humanoid and root and humanoid.Health > 0
+
+			if loaded then
+				loadingStartTime = nil
+				return
+			end
+
+			if tick() - loadingStartTime > LOAD_TIMEOUT then
+				loadingStartTime = nil
+				tryRejoin()
+				return
+			end
+		end
+	end)
+end
+
+player.CharacterAdded:Connect(startLoadingCheck)
+startLoadingCheck()
